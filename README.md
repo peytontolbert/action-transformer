@@ -40,6 +40,10 @@ The example demonstrates:
 - Variable number of agents and sequence lengths
 - Proper masking and attention mechanisms
 
+## Documentation
+
+- [Deriving ActionTransformer From a PyTorch Transformer](docs/action_transformer_derivation.md)
+
 ## Usage
 
 ### Single-Agent Transformer
