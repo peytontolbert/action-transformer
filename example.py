@@ -1,6 +1,7 @@
 import torch
 from action_transformer.models.action_transformer import ActionTransformer
 from action_transformer.models.multi_agent import MultiAgentTransformer
+from action_transformer.utils import compute_returns_to_go
 
 def single_agent_example():
     """Demonstrate usage of single-agent transformer."""
@@ -32,13 +33,24 @@ def single_agent_example():
     # Create dummy inputs
     states = torch.randn(batch_size, seq_len, state_dim)
     actions = torch.randint(0, action_dim, (batch_size, seq_len))
+    rewards = torch.randn(batch_size, seq_len)
+    returns_to_go = compute_returns_to_go(rewards)
+    timesteps = torch.arange(seq_len).expand(batch_size, -1)
     seq_lens = torch.full((batch_size,), seq_len, dtype=torch.long)
     
     # Forward pass
-    action_preds, values = model(states, actions, seq_lens)
+    action_preds, values = model(
+        states,
+        actions,
+        seq_lens,
+        returns_to_go=returns_to_go,
+        timesteps=timesteps
+    )
     
     print(f"Input states shape: {states.shape}")
     print(f"Input actions shape: {actions.shape}")
+    print(f"Returns-to-go shape: {returns_to_go.shape}")
+    print(f"Timesteps shape: {timesteps.shape}")
     print(f"Predicted actions shape: {action_preds.shape}")
     print(f"Predicted values shape: {values.shape}")
 
@@ -74,6 +86,9 @@ def multi_agent_example():
     # Create dummy inputs with variable number of agents
     states = torch.randn(batch_size, max_num_agents, seq_len, state_dim)
     actions = torch.randint(0, action_dim, (batch_size, max_num_agents, seq_len))
+    rewards = torch.randn(batch_size, max_num_agents, seq_len)
+    returns_to_go = compute_returns_to_go(rewards)
+    timesteps = torch.arange(seq_len).expand(batch_size, -1)
     agent_ids = torch.arange(max_num_agents).expand(batch_size, -1)
     seq_lens = torch.full((batch_size, max_num_agents), seq_len, dtype=torch.long)
     
@@ -89,11 +104,15 @@ def multi_agent_example():
         agent_ids=agent_ids,
         actions=actions,
         seq_lens=seq_lens,
-        agent_mask=agent_mask
+        agent_mask=agent_mask,
+        returns_to_go=returns_to_go,
+        timesteps=timesteps
     )
     
     print(f"Input states shape: {states.shape}")
     print(f"Input actions shape: {actions.shape}")
+    print(f"Returns-to-go shape: {returns_to_go.shape}")
+    print(f"Timesteps shape: {timesteps.shape}")
     print(f"Agent IDs shape: {agent_ids.shape}")
     print(f"Number of agents per batch: {num_agents}")
     print(f"Predicted actions shape: {action_preds.shape}")

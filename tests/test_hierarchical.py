@@ -169,3 +169,42 @@ def test_continuous_hierarchical_predict_action_returns_mean():
     actions = model.predict_action(states)
 
     assert actions.shape == (2, 3)
+
+
+def test_hierarchical_accepts_returns_to_go_and_timesteps():
+    model = HierarchicalTransformer(
+        state_dim=4,
+        action_dim=3,
+        embed_dim=8,
+        num_layers=2,
+        num_heads=2,
+        hidden_dim=16,
+        max_seq_len=5,
+        num_options=2,
+        option_duration=2,
+        discrete_actions=True,
+        dropout=0.0
+    )
+    states = torch.randn(2, 5, 4)
+    actions = torch.randint(0, 3, (2, 5))
+    options = torch.randint(0, 2, (2,))
+    returns_to_go = torch.randn(2, 5)
+    timesteps = torch.arange(5).expand(2, -1)
+
+    outputs = model(
+        states,
+        actions,
+        options,
+        returns_to_go=returns_to_go,
+        timesteps=timesteps
+    )
+    pred_actions = model.predict_action(
+        states,
+        options=options,
+        returns_to_go=returns_to_go,
+        timesteps=timesteps
+    )
+
+    assert outputs['action_preds'].shape == (2, 5, 3)
+    assert outputs['values'].shape == (2, 5)
+    assert pred_actions.shape == (2,)

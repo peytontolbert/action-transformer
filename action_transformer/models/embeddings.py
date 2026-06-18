@@ -42,7 +42,7 @@ class PositionalEncoding(nn.Module):
         return x + self.pos_embedding[:, :seq_len, :]
 
 class StateActionEmbedding(nn.Module):
-    """Embedding layer for states and actions."""
+    """Embedding layer for trajectory states, actions, returns, and timesteps."""
     
     def __init__(
         self,
@@ -50,7 +50,8 @@ class StateActionEmbedding(nn.Module):
         action_dim: int,
         embed_dim: int,
         max_seq_len: int,
-        discrete_actions: bool = True
+        discrete_actions: bool = True,
+        return_dim: int = 1
     ):
         """
         Args:
@@ -59,8 +60,11 @@ class StateActionEmbedding(nn.Module):
             embed_dim: Target embedding dimension
             max_seq_len: Maximum sequence length
             discrete_actions: Whether actions are discrete
+            return_dim: Dimension of returns-to-go per timestep
         """
         super().__init__()
+        self.max_seq_len = max_seq_len
+        self.return_dim = return_dim
         
         # State embedding
         self.state_embedding = nn.Linear(state_dim, embed_dim)
@@ -70,6 +74,10 @@ class StateActionEmbedding(nn.Module):
             self.action_embedding = nn.Embedding(action_dim, embed_dim)
         else:
             self.action_embedding = nn.Linear(action_dim, embed_dim)
+
+        # Return-to-go and explicit timestep embeddings
+        self.return_embedding = nn.Linear(return_dim, embed_dim)
+        self.timestep_embedding = nn.Embedding(max_seq_len, embed_dim)
             
         # Layer normalization
         self.layer_norm = nn.LayerNorm(embed_dim)
@@ -80,13 +88,18 @@ class StateActionEmbedding(nn.Module):
     def forward(
         self,
         states: torch.Tensor,
-        actions: Optional[torch.Tensor] = None
+        actions: Optional[torch.Tensor] = None,
+        returns_to_go: Optional[torch.Tensor] = None,
+        timesteps: Optional[torch.Tensor] = None
     ) -> torch.Tensor:
         """
         Args:
             states: State tensor of shape (batch_size, seq_len, state_dim)
             actions: Action tensor of shape (batch_size, seq_len) for discrete
                     or (batch_size, seq_len, action_dim) for continuous
+            returns_to_go: Optional return-to-go tensor of shape (batch_size, seq_len)
+                    or (batch_size, seq_len, return_dim)
+            timesteps: Optional environment timestep indices of shape (batch_size, seq_len)
         Returns:
             Combined embedded tensor of shape (batch_size, seq_len, embed_dim)
         """
@@ -99,9 +112,37 @@ class StateActionEmbedding(nn.Module):
             embeddings = state_embeddings + action_embeddings
         else:
             embeddings = state_embeddings
+
+        if returns_to_go is not None:
+            if returns_to_go.shape[:2] != states.shape[:2]:
+                raise ValueError(
+                    "returns_to_go must match states on batch and sequence dimensions"
+                )
+            if returns_to_go.dim() not in (states.dim() - 1, states.dim()):
+                raise ValueError(
+                    "returns_to_go must have shape (batch_size, seq_len) "
+                    "or (batch_size, seq_len, return_dim)"
+                )
+            if returns_to_go.dim() == states.dim() - 1:
+                returns_to_go = returns_to_go.unsqueeze(-1)
+            if returns_to_go.size(-1) != self.return_dim:
+                raise ValueError(
+                    f"returns_to_go last dimension must be {self.return_dim}, "
+                    f"got {returns_to_go.size(-1)}"
+                )
+            returns_to_go = returns_to_go.to(device=states.device, dtype=states.dtype)
+            embeddings = embeddings + self.return_embedding(returns_to_go)
             
-        # Apply layer norm and positional encoding
+        # Apply layer norm and either explicit timestep or default positional encoding.
         embeddings = self.layer_norm(embeddings)
-        embeddings = self.pos_encoding(embeddings)
+        if timesteps is not None:
+            if timesteps.shape != states.shape[:2]:
+                raise ValueError("timesteps must have shape (batch_size, seq_len)")
+            timesteps = timesteps.to(device=states.device, dtype=torch.long)
+            if (timesteps < 0).any() or (timesteps >= self.max_seq_len).any():
+                raise ValueError(f"timesteps must be in [0, {self.max_seq_len})")
+            embeddings = embeddings + self.timestep_embedding(timesteps)
+        else:
+            embeddings = self.pos_encoding(embeddings)
         
         return embeddings 

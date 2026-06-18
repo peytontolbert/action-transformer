@@ -1,5 +1,5 @@
 import torch
-from action_transformer.models import ActionTransformer
+from action_transformer.models import ActionTransformer, StateActionEmbedding
 from action_transformer.losses import ActionPredictionLoss
 
 def test_discrete_action_transformer():
@@ -145,3 +145,72 @@ def test_action_transformer_uses_positional_embeddings():
     embeddings = model.embeddings(states)
 
     assert not torch.allclose(embeddings[:, 0], embeddings[:, 1])
+
+
+def test_state_action_embedding_uses_returns_to_go_and_timesteps():
+    embedding = StateActionEmbedding(
+        state_dim=4,
+        action_dim=3,
+        embed_dim=8,
+        max_seq_len=6,
+        discrete_actions=True
+    )
+    states = torch.zeros(1, 3, 4)
+    actions = torch.zeros(1, 3, dtype=torch.long)
+    timesteps = torch.tensor([[0, 1, 2]])
+
+    base = embedding(
+        states,
+        actions,
+        returns_to_go=torch.zeros(1, 3),
+        timesteps=timesteps
+    )
+    different_return = embedding(
+        states,
+        actions,
+        returns_to_go=torch.ones(1, 3),
+        timesteps=timesteps
+    )
+    different_timestep = embedding(
+        states,
+        actions,
+        returns_to_go=torch.zeros(1, 3),
+        timesteps=timesteps + 1
+    )
+
+    assert not torch.allclose(base, different_return)
+    assert not torch.allclose(base, different_timestep)
+
+
+def test_action_transformer_accepts_returns_to_go_and_timesteps():
+    model = ActionTransformer(
+        state_dim=4,
+        action_dim=3,
+        embed_dim=8,
+        num_layers=1,
+        num_heads=2,
+        hidden_dim=16,
+        max_seq_len=6,
+        discrete_actions=True,
+        dropout=0.0
+    )
+    states = torch.randn(2, 4, 4)
+    actions = torch.randint(0, 3, (2, 4))
+    returns_to_go = torch.randn(2, 4)
+    timesteps = torch.arange(4).expand(2, -1)
+
+    action_preds, values = model(
+        states,
+        actions,
+        returns_to_go=returns_to_go,
+        timesteps=timesteps
+    )
+    pred_actions = model.predict_action(
+        states,
+        returns_to_go=returns_to_go,
+        timesteps=timesteps
+    )
+
+    assert action_preds.shape == (2, 4, 3)
+    assert values.shape == (2, 4)
+    assert pred_actions.shape == (2,)

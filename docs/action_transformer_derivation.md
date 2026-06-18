@@ -54,7 +54,10 @@ output logits              (batch, seq, vocab_size)
 For reinforcement learning and behavior modeling, the sequence is not text. It is a trajectory:
 
 ```text
-(state_0, action_0), (state_1, action_1), ..., (state_t, action_t)
+(RTG_0, state_0, action_0, timestep_0),
+(RTG_1, state_1, action_1, timestep_1),
+...
+(RTG_t, state_t, action_t, timestep_t)
 ```
 
 The equivalent of token embedding becomes state-action embedding:
@@ -80,8 +83,14 @@ In this repo, that logic lives in `action_transformer.models.embeddings.StateAct
 states                     (batch, seq, state_dim)
 actions, discrete          (batch, seq)
 actions, continuous        (batch, seq, action_dim)
+returns_to_go              (batch, seq) or (batch, seq, return_dim)
+timesteps                  (batch, seq)
 state-action embeddings    (batch, seq, embed_dim)
 ```
+
+When `timesteps` are supplied, the model uses a learned environment-timestep embedding. When they are omitted, it falls back to the default sequence-position encoding so existing callers keep working.
+
+Returns-to-go are embedded with a linear projection and added to the same trajectory token. This makes the model conditional: it can learn different actions for the same state history depending on the desired future return.
 
 ## 3. Use a Causal Mask
 
@@ -153,7 +162,8 @@ values                     (batch, seq)
 | token ids | state vectors plus optional actions |
 | token embedding | linear state projection |
 | word-piece action space | discrete or continuous environment action space |
-| positional embedding | trajectory timestep positional encoding |
+| positional embedding | explicit environment timestep embedding, with positional fallback |
+| optional prompt/control token | returns-to-go conditioning |
 | causal attention mask | causal trajectory mask |
 | vocabulary logits | action logits or continuous action parameters |
 | language modeling loss | action prediction loss plus value loss |
@@ -162,7 +172,7 @@ The implementation path is:
 
 ```text
 ActionTransformer.forward
-  -> StateActionEmbedding(states, actions)
+  -> StateActionEmbedding(states, actions, returns_to_go, timesteps)
   -> causal/padding attention mask
   -> TransformerEncoder
   -> action head
@@ -186,12 +196,27 @@ mask     (batch, agents)
 
 The model flattens `(batch, agents)` while running the temporal transformer, then reshapes to `(batch, seq, agents, embed_dim)` for agent-to-agent attention.
 
-## 8. What This Is Not Yet
+## 8. Computing Returns-to-Go
 
-This implementation is transformer-based behavior modeling, but it is not a full Decision Transformer recipe by itself. A full Decision Transformer usually also conditions on returns-to-go and explicit timestep embeddings. Those can be added by extending `StateActionEmbedding` with more trajectory fields:
+Returns-to-go can be computed directly from reward sequences:
 
-```text
-state embedding + action embedding + return embedding + timestep embedding
+```python
+from action_transformer.utils import compute_returns_to_go
+
+rewards = torch.tensor([[1.0, 0.0, 2.0, 3.0]])
+returns_to_go = compute_returns_to_go(rewards)
+
+# tensor([[6., 5., 5., 3.]])
 ```
 
-The current design keeps that extension point clear while staying close to a standard PyTorch Transformer encoder.
+Use `gamma < 1.0` for discounted returns:
+
+```python
+returns_to_go = compute_returns_to_go(rewards, gamma=0.99)
+```
+
+At inference time, a Decision Transformer style loop chooses an initial target return and decreases it by observed rewards after each environment step.
+
+## 9. What This Still Does Not Include
+
+This implementation now has the key trajectory-conditioning inputs used by Decision Transformer-style models: states, actions, returns-to-go, and timesteps. It still does not include a full offline RL training pipeline, environment rollout loop, dataset normalization recipe, or benchmark-specific evaluation harness.
