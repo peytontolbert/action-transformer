@@ -4,7 +4,7 @@ from typing import Optional, Tuple
 
 from .embeddings import StateActionEmbedding
 from .transformer import TransformerEncoder
-from ..utils.masking import create_padding_mask, create_causal_mask, combine_masks
+from ..utils.masking import combine_masks, create_causal_mask, create_padding_mask
 from ..losses.action_losses import ActionPredictionLoss
 
 class ActionTransformer(nn.Module):
@@ -44,11 +44,15 @@ class ActionTransformer(nn.Module):
         self.discrete_actions = discrete_actions
         
         # Create embeddings
-        self.state_embedding = nn.Linear(state_dim, embed_dim)
-        if discrete_actions:
-            self.action_embedding = nn.Embedding(action_dim, embed_dim)
-        else:
-            self.action_embedding = nn.Linear(action_dim, embed_dim)
+        self.embeddings = StateActionEmbedding(
+            state_dim=state_dim,
+            action_dim=action_dim,
+            embed_dim=embed_dim,
+            max_seq_len=max_seq_len,
+            discrete_actions=discrete_actions
+        )
+        self.state_embedding = self.embeddings.state_embedding
+        self.action_embedding = self.embeddings.action_embedding
         
         # Transformer encoder
         self.transformer = TransformerEncoder(
@@ -107,24 +111,17 @@ class ActionTransformer(nn.Module):
         device = states.device
         
         # Create attention mask
+        causal_mask = create_causal_mask(seq_len, device=device)
         if seq_lens is not None:
-            mask = torch.arange(seq_len, device=device)[None, :] < seq_lens[:, None]  # (batch_size, seq_len)
-            mask = mask.unsqueeze(1).unsqueeze(2)  # (batch_size, 1, seq_len, seq_len)
-            # Add causal mask
-            causal_mask = torch.triu(torch.ones(seq_len, seq_len, device=device), diagonal=1).bool()
-            mask = mask & ~causal_mask.unsqueeze(0).unsqueeze(0)  # (batch_size, 1, seq_len, seq_len)
-            # Expand to num_heads
-            mask = mask.expand(-1, self.num_heads, -1, -1)  # (batch_size, num_heads, seq_len, seq_len)
+            seq_lens = seq_lens.to(device=device)
+            padding_mask = create_padding_mask(seq_lens, seq_len)
+            mask = combine_masks(padding_mask, causal_mask)
         else:
-            mask = None
+            mask = causal_mask.unsqueeze(0).expand(batch_size, -1, -1)
+        mask = mask.unsqueeze(1).expand(-1, self.num_heads, -1, -1)
         
         # Embed states and actions
-        state_embeds = self.state_embedding(states)
-        if actions is not None:
-            action_embeds = self.action_embedding(actions)
-            hidden = state_embeds + action_embeds
-        else:
-            hidden = state_embeds
+        hidden = self.embeddings(states, actions)
         
         # Apply transformer
         hidden = self.transformer(hidden, mask)
@@ -189,6 +186,9 @@ class ActionTransformer(nn.Module):
         Returns:
             Predicted actions
         """
+        if temperature <= 0:
+            raise ValueError("temperature must be positive")
+
         action_preds, _ = self.forward(states)
         
         # Get predictions for last timestep

@@ -1,6 +1,5 @@
 import torch
-import pytest
-from src.models import HierarchicalTransformer
+from action_transformer.models import HierarchicalTransformer
 
 def test_hierarchical_transformer():
     """Test HierarchicalTransformer with discrete actions."""
@@ -125,3 +124,48 @@ def test_continuous_hierarchical_transformer():
     assert 'termination_loss' in losses
     assert 'value_loss' in losses
     assert all(isinstance(loss, torch.Tensor) for loss in losses.values()) 
+
+
+def test_hierarchical_predict_action_without_sequence_lengths():
+    """predict_action should work when seq_lens are omitted."""
+    model = HierarchicalTransformer(
+        state_dim=4,
+        action_dim=3,
+        embed_dim=8,
+        num_layers=2,
+        num_heads=2,
+        hidden_dim=16,
+        max_seq_len=5,
+        num_options=2,
+        option_duration=2,
+        discrete_actions=True,
+        dropout=0.0
+    )
+    states = torch.randn(2, 5, 4)
+
+    actions = model.predict_action(states)
+
+    assert actions.shape == (2,)
+    assert (actions >= 0).all() and (actions < 3).all()
+
+
+def test_continuous_hierarchical_predict_action_returns_mean():
+    """Continuous hierarchical prediction should return the action mean."""
+    model = HierarchicalTransformer(
+        state_dim=4,
+        action_dim=3,
+        embed_dim=8,
+        num_layers=2,
+        num_heads=2,
+        hidden_dim=16,
+        max_seq_len=5,
+        num_options=2,
+        option_duration=2,
+        discrete_actions=False,
+        dropout=0.0
+    )
+    states = torch.randn(2, 5, 4)
+
+    actions = model.predict_action(states)
+
+    assert actions.shape == (2, 3)

@@ -22,7 +22,9 @@ class PositionalEncoding(nn.Module):
         div_term = torch.exp(torch.arange(0, self.pos_embedding.size(2), 2) * 
                            (-math.log(10000.0) / self.pos_embedding.size(2)))
         self.pos_embedding.data[0, :, 0::2] = torch.sin(position * div_term)
-        self.pos_embedding.data[0, :, 1::2] = torch.cos(position * div_term)
+        self.pos_embedding.data[0, :, 1::2] = torch.cos(
+            position * div_term[:self.pos_embedding.data[0, :, 1::2].size(-1)]
+        )
     
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -31,7 +33,13 @@ class PositionalEncoding(nn.Module):
         Returns:
             Tensor with positional encoding added
         """
-        return x + self.pos_embedding[:, :x.size(1), :]
+        seq_len = x.size(1)
+        if seq_len > self.pos_embedding.size(1):
+            raise ValueError(
+                f"sequence length {seq_len} exceeds max_seq_len "
+                f"{self.pos_embedding.size(1)}"
+            )
+        return x + self.pos_embedding[:, :seq_len, :]
 
 class StateActionEmbedding(nn.Module):
     """Embedding layer for states and actions."""

@@ -1,11 +1,10 @@
 import torch
 import torch.nn as nn
-from typing import Optional, Tuple, List
-import torch.nn.functional as F
+from typing import Optional, Tuple
 
 from .embeddings import StateActionEmbedding
 from .transformer import TransformerEncoder
-from ..utils.masking import create_padding_mask, create_causal_mask, combine_masks
+from ..utils.masking import combine_masks, create_causal_mask, create_padding_mask
 from ..losses.action_losses import ActionPredictionLoss
 
 class AgentEmbedding(nn.Module):
@@ -69,11 +68,15 @@ class MultiAgentTransformer(nn.Module):
         self.num_heads = num_heads
         
         # Create embeddings
-        self.state_embedding = nn.Linear(state_dim, embed_dim)
-        if discrete_actions:
-            self.action_embedding = nn.Embedding(action_dim, embed_dim)
-        else:
-            self.action_embedding = nn.Linear(action_dim, embed_dim)
+        self.embeddings = StateActionEmbedding(
+            state_dim=state_dim,
+            action_dim=action_dim,
+            embed_dim=embed_dim,
+            max_seq_len=max_seq_len,
+            discrete_actions=discrete_actions
+        )
+        self.state_embedding = self.embeddings.state_embedding
+        self.action_embedding = self.embeddings.action_embedding
         
         # Agent embedding
         self.agent_embedding = AgentEmbedding(max_num_agents, embed_dim)
@@ -129,7 +132,7 @@ class MultiAgentTransformer(nn.Module):
         actions: Optional[torch.Tensor] = None,
         seq_lens: Optional[torch.Tensor] = None,
         agent_mask: Optional[torch.Tensor] = None
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Forward pass of multi-agent transformer.
         
@@ -144,40 +147,61 @@ class MultiAgentTransformer(nn.Module):
         device = states.device
         
         # Create attention masks
+        agent_ids = agent_ids.to(device=device)
         if agent_mask is None:
             agent_mask = torch.ones(batch_size, num_agents, dtype=torch.bool, device=device)
+        else:
+            agent_mask = agent_mask.to(device=device, dtype=torch.bool)
             
         # Create temporal attention mask
+        causal_mask = create_causal_mask(seq_len, device=device)
         if seq_lens is not None:
-            # Create causal mask for each sequence
-            temporal_mask = torch.triu(torch.ones(seq_len, seq_len, device=device), diagonal=1).bool()
-            temporal_mask = ~temporal_mask.unsqueeze(0).unsqueeze(0)  # (1, 1, seq_len, seq_len)
-            
-            # Add sequence length masking
-            seq_mask = torch.arange(seq_len, device=device)[None, None, :] < seq_lens[:, :, None]  # (batch_size, num_agents, seq_len)
-            seq_mask = seq_mask.unsqueeze(2) & seq_mask.unsqueeze(3)  # (batch_size, num_agents, seq_len, seq_len)
-            
-            temporal_mask = temporal_mask & seq_mask
-            temporal_mask = temporal_mask.unsqueeze(2)  # Add head dimension
-            temporal_mask = temporal_mask.expand(-1, -1, self.num_heads, -1, -1)  # (batch_size, num_agents, num_heads, seq_len, seq_len)
+            seq_lens = seq_lens.to(device=device)
+            temporal_valid = create_padding_mask(seq_lens.reshape(-1), seq_len).view(
+                batch_size,
+                num_agents,
+                seq_len
+            )
+            flat_temporal_mask = combine_masks(
+                temporal_valid.reshape(batch_size * num_agents, seq_len),
+                causal_mask
+            )
         else:
-            temporal_mask = None
-        
-        # Create agent attention mask
-        agent_attn_mask = agent_mask.unsqueeze(1).unsqueeze(2)  # (batch_size, 1, 1, num_agents)
-        agent_attn_mask = agent_attn_mask & agent_attn_mask.transpose(-1, -2)  # (batch_size, 1, num_agents, num_agents)
-        agent_attn_mask = agent_attn_mask.expand(-1, self.num_heads, -1, -1)  # (batch_size, num_heads, num_agents, num_agents)
+            temporal_valid = torch.ones(
+                batch_size,
+                num_agents,
+                seq_len,
+                dtype=torch.bool,
+                device=device
+            )
+            flat_temporal_mask = causal_mask.unsqueeze(0).expand(
+                batch_size * num_agents,
+                -1,
+                -1
+            )
+        temporal_mask = flat_temporal_mask.unsqueeze(1).expand(
+            -1,
+            self.num_heads,
+            -1,
+            -1
+        )
         
         # Process states and actions
-        state_embeds = self.state_embedding(states)  # (batch_size, num_agents, seq_len, embed_dim)
+        flat_states = states.reshape(batch_size * num_agents, seq_len, self.state_dim)
         if actions is not None:
             if self.discrete_actions:
-                action_embeds = self.action_embedding(actions)
+                flat_actions = actions.reshape(batch_size * num_agents, seq_len)
             else:
-                action_embeds = self.action_embedding(actions)
-            hidden = state_embeds + action_embeds
+                flat_actions = actions.reshape(
+                    batch_size * num_agents,
+                    seq_len,
+                    self.action_dim
+                )
         else:
-            hidden = state_embeds
+            flat_actions = None
+
+        hidden = self.embeddings(flat_states, flat_actions)
+        hidden = hidden.view(batch_size, num_agents, seq_len, self.embed_dim)
             
         # Add agent embeddings
         agent_embeds = self.agent_embedding(agent_ids)  # (batch_size, num_agents, embed_dim)
@@ -188,8 +212,6 @@ class MultiAgentTransformer(nn.Module):
         
         # First apply temporal transformer to each agent's sequence
         temporal_hidden = hidden.view(batch_size * num_agents, seq_len, self.embed_dim)
-        if temporal_mask is not None:
-            temporal_mask = temporal_mask.view(batch_size * num_agents, self.num_heads, seq_len, seq_len)
         temporal_hidden = self.temporal_transformer(temporal_hidden, temporal_mask)
         temporal_hidden = temporal_hidden.view(batch_size, num_agents, seq_len, self.embed_dim)
         
@@ -197,10 +219,24 @@ class MultiAgentTransformer(nn.Module):
         agent_hidden = temporal_hidden.transpose(1, 2)  # (batch_size, seq_len, num_agents, embed_dim)
         agent_hidden = agent_hidden.reshape(batch_size * seq_len, num_agents, self.embed_dim)
         
-        # Properly reshape agent attention mask for each timestep
-        agent_attn_mask = agent_mask.unsqueeze(1) & agent_mask.unsqueeze(2)  # (batch_size, num_agents, num_agents)
-        agent_attn_mask = agent_attn_mask.unsqueeze(1).expand(-1, self.num_heads, -1, -1)  # (batch_size, num_heads, num_agents, num_agents)
-        agent_attn_mask = agent_attn_mask.repeat(seq_len, 1, 1, 1)  # (batch_size * seq_len, num_heads, num_agents, num_agents)
+        # Build masks in the same batch-major, timestep-minor order as agent_hidden.
+        timestep_agent_mask = (
+            agent_mask.unsqueeze(1) & temporal_valid.transpose(1, 2)
+        )  # (batch_size, seq_len, num_agents)
+        agent_attn_mask = (
+            timestep_agent_mask.unsqueeze(-1) & timestep_agent_mask.unsqueeze(-2)
+        )  # (batch_size, seq_len, num_agents, num_agents)
+        agent_attn_mask = agent_attn_mask.reshape(
+            batch_size * seq_len,
+            num_agents,
+            num_agents
+        )
+        agent_attn_mask = agent_attn_mask.unsqueeze(1).expand(
+            -1,
+            self.num_heads,
+            -1,
+            -1
+        )
         
         # Apply agent transformer with proper masking
         agent_hidden = self.agent_transformer(agent_hidden, agent_attn_mask)
@@ -208,30 +244,19 @@ class MultiAgentTransformer(nn.Module):
         agent_hidden = agent_hidden.transpose(1, 2)  # (batch_size, num_agents, seq_len, embed_dim)
         
         # Predict next actions and values
+        output_mask = agent_mask.unsqueeze(-1) & temporal_valid
         if self.discrete_actions:
-            # Get raw logits
-            logits = self.action_head(agent_hidden)
-            
-            # Create attention mask for inactive agents
-            mask_expanded = agent_mask.unsqueeze(-1).expand(-1, -1, seq_len).unsqueeze(-1).expand(-1, -1, -1, self.action_dim)
-            
-            # Instead of using -inf, use a large negative value that won't cause numerical issues
-            logits = torch.where(mask_expanded, logits, torch.tensor(-1e4, device=logits.device, dtype=logits.dtype))
-            
-            # Apply log_softmax after masking
-            action_preds = F.log_softmax(logits, dim=-1)
-            
-            # Zero out predictions for inactive agents after softmax
-            action_preds = action_preds.masked_fill(~mask_expanded, 0.0)
+            action_preds = self.action_head(agent_hidden)
+            action_preds = action_preds.masked_fill(~output_mask.unsqueeze(-1), 0.0)
         else:
             action_mean = self.action_mean(agent_hidden)
-            action_preds = action_mean
+            action_preds = action_mean * output_mask.unsqueeze(-1)
         
         values = self.value_head(agent_hidden).squeeze(-1)
         
         # Apply agent mask to outputs
-        values = values * agent_mask.unsqueeze(-1)
-        agent_hidden = agent_hidden * agent_mask.unsqueeze(-1).unsqueeze(-1)
+        values = values * output_mask
+        agent_hidden = agent_hidden * output_mask.unsqueeze(-1)
         
         return action_preds, values, agent_hidden
     
@@ -271,7 +296,8 @@ class MultiAgentTransformer(nn.Module):
                 
             # Ensure at least one agent is active
             if mask.sum() == 0:
-                return torch.tensor(0.0, device=pred_actions.device), torch.tensor(0.0, device=pred_actions.device)
+                zero = pred_actions.sum() * 0.0
+                return zero, zero
         
         # Compute action loss
         if self.discrete_actions:
@@ -279,6 +305,8 @@ class MultiAgentTransformer(nn.Module):
                 pred_actions, target_actions, mask)
         else:
             # For continuous actions, compute log_std here
+            if hidden_states is None:
+                raise ValueError("hidden_states is required for continuous action loss")
             action_log_std = self.action_log_std(hidden_states)
             action_preds = torch.cat([pred_actions, action_log_std], dim=-1)
             action_loss = self.action_loss_fn.continuous_action_loss(

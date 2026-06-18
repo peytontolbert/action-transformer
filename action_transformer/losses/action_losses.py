@@ -1,5 +1,4 @@
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 from typing import Optional
 import math
@@ -24,37 +23,24 @@ class ActionPredictionLoss:
         """Compute cross entropy loss for discrete actions.
         
         Args:
-            pred_actions: Predicted action logits of shape (batch_size, num_agents, seq_len, action_dim)
-            target_actions: Target action indices of shape (batch_size, num_agents, seq_len)
-            mask: Optional mask of shape (batch_size, num_agents, seq_len)
+            pred_actions: Predicted action logits with action dimension last
+            target_actions: Target action indices matching pred_actions without the action dimension
+            mask: Optional boolean mask matching target_actions
             
         Returns:
             Loss value
         """
+        logits = pred_actions.reshape(-1, pred_actions.size(-1))
+        targets = target_actions.reshape(-1)
+
         if mask is not None:
-            # Expand mask to match prediction shape for sequence dimension
-            mask = mask.unsqueeze(-1).expand(-1, -1, -1, pred_actions.size(-1))
-            
-            # Zero out predictions for masked elements
-            pred_actions = pred_actions * mask
-            
-            # Compute loss
-            loss = F.nll_loss(
-                pred_actions.reshape(-1, pred_actions.size(-1)),
-                target_actions.reshape(-1),
-                reduction='sum'
-            )
-            
-            # Normalize by number of valid elements
-            num_valid = mask[:,:,:,0].sum()
-            loss = loss / (num_valid + 1e-8)
-        else:
-            loss = F.nll_loss(
-                pred_actions.reshape(-1, pred_actions.size(-1)),
-                target_actions.reshape(-1)
-            )
+            valid = mask.reshape(-1).bool()
+            if not valid.any():
+                return pred_actions.sum() * 0.0
+            logits = logits[valid]
+            targets = targets[valid]
         
-        return loss
+        return F.cross_entropy(logits, targets)
     
     def continuous_action_loss(
         self,
@@ -75,6 +61,7 @@ class ActionPredictionLoss:
         # Split predictions into mean and log_std
         action_dim = target_actions.size(-1)
         pred_mean, pred_log_std = torch.split(pred_actions, action_dim, dim=-1)
+        pred_log_std = pred_log_std.clamp(min=-20.0, max=2.0)
         pred_std = torch.exp(pred_log_std)
         
         # Compute negative log likelihood
@@ -84,6 +71,9 @@ class ActionPredictionLoss:
         
         # Apply mask if provided
         if mask is not None:
+            mask = mask.bool()
+            if not mask.any():
+                return pred_actions.sum() * 0.0
             loss = loss * mask
             loss = loss.sum() / (mask.sum() + 1e-8)
         else:
@@ -111,7 +101,7 @@ class ActionPredictionLoss:
             # Flatten all tensors
             pred_flat = pred_values.reshape(-1)
             target_flat = target_values.reshape(-1)
-            mask_flat = mask.reshape(-1)
+            mask_flat = mask.reshape(-1).bool()
             
             # Get only valid elements
             valid_pred = pred_flat[mask_flat]
@@ -122,7 +112,7 @@ class ActionPredictionLoss:
                 loss = F.mse_loss(valid_pred, valid_target)
             else:
                 # Return zero loss if no valid elements
-                loss = torch.tensor(0.0, device=pred_values.device)
+                loss = pred_values.sum() * 0.0
         else:
             # If no mask, compute on all elements
             loss = F.mse_loss(pred_values, target_values)

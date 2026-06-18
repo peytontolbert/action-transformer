@@ -1,6 +1,6 @@
 import torch
-import pytest
-from src.models import ActionTransformer
+from action_transformer.models import ActionTransformer
+from action_transformer.losses import ActionPredictionLoss
 
 def test_discrete_action_transformer():
     """Test ActionTransformer with discrete actions."""
@@ -102,3 +102,46 @@ def test_continuous_action_transformer():
     # Test action prediction
     pred_actions = model.predict_action(states)
     assert pred_actions.shape == (batch_size, action_dim) 
+
+
+def test_discrete_action_loss_uses_logits():
+    """Discrete action loss should be non-negative cross entropy over logits."""
+    logits = torch.tensor([[[2.0, 0.0]]])
+    targets = torch.tensor([[0]])
+
+    loss = ActionPredictionLoss().discrete_action_loss(logits, targets)
+
+    assert torch.allclose(loss, torch.nn.functional.cross_entropy(logits.view(-1, 2), targets.view(-1)))
+    assert loss >= 0
+
+
+def test_discrete_action_loss_masks_invalid_tokens():
+    """Masked logits should not contribute to the discrete action loss."""
+    logits = torch.tensor([[[2.0, 0.0], [-100.0, 100.0]]])
+    targets = torch.tensor([[0, 0]])
+    mask = torch.tensor([[True, False]])
+
+    loss = ActionPredictionLoss().discrete_action_loss(logits, targets, mask)
+    expected = torch.nn.functional.cross_entropy(logits[:, :1].reshape(-1, 2), targets[:, :1].reshape(-1))
+
+    assert torch.allclose(loss, expected)
+
+
+def test_action_transformer_uses_positional_embeddings():
+    """Identical states at different timesteps should receive different embeddings."""
+    model = ActionTransformer(
+        state_dim=4,
+        action_dim=3,
+        embed_dim=8,
+        num_layers=1,
+        num_heads=2,
+        hidden_dim=16,
+        max_seq_len=4,
+        discrete_actions=True,
+        dropout=0.0
+    )
+    states = torch.zeros(1, 4, 4)
+
+    embeddings = model.embeddings(states)
+
+    assert not torch.allclose(embeddings[:, 0], embeddings[:, 1])

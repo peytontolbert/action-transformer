@@ -8,8 +8,8 @@ This document demonstrates how to use the Action Transformer models in this repo
 
 ```python
 import torch
-from src.models.action_transformer import ActionTransformer
-from src.utils.masking import create_padding_mask
+from action_transformer.models.action_transformer import ActionTransformer
+from action_transformer.utils.masking import create_padding_mask
 
 # Initialize model
 model = ActionTransformer(
@@ -50,7 +50,7 @@ print(f"Value predictions shape: {values.shape}")        # [batch_size, seq_len]
 ### 2. Multi-Agent Transformer
 
 ```python
-from src.models.multi_agent import MultiAgentTransformer
+from action_transformer.models.multi_agent import MultiAgentTransformer
 
 # Initialize model
 model = MultiAgentTransformer(
@@ -103,7 +103,7 @@ print(f"Hidden states shape: {hidden_states.shape}")      # [batch_size, num_age
 ### 3. Hierarchical Transformer
 
 ```python
-from src.models.hierarchical import HierarchicalTransformer
+from action_transformer.models.hierarchical import HierarchicalTransformer
 
 # Initialize model
 model = HierarchicalTransformer(
@@ -153,7 +153,7 @@ print(f"Termination predictions shape: {term_preds.shape}") # [batch_size, seq_l
 
 ```python
 import torch.optim as optim
-from src.losses.action_losses import ActionPredictionLoss
+from action_transformer.losses.action_losses import ActionPredictionLoss
 
 # Initialize model and optimizer
 model = ActionTransformer(

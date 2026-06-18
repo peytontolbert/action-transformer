@@ -1,6 +1,6 @@
 import torch
-from src.models.action_transformer import ActionTransformer
-from src.models.multi_agent import MultiAgentTransformer
+from action_transformer.models.action_transformer import ActionTransformer
+from action_transformer.models.multi_agent import MultiAgentTransformer
 
 def single_agent_example():
     """Demonstrate usage of single-agent transformer."""

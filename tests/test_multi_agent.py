@@ -1,6 +1,5 @@
 import torch
-import pytest
-from src.models import MultiAgentTransformer
+from action_transformer.models import MultiAgentTransformer
 
 def test_multi_agent_transformer():
     """Test MultiAgentTransformer with discrete actions."""
@@ -214,3 +213,88 @@ def test_variable_agents():
     # More lenient loss check
     assert not torch.isnan(action_loss), "Action loss is NaN"
     assert action_loss >= 0, "Action loss should be non-negative" 
+
+
+def test_agent_attention_mask_matches_flattened_batch_order():
+    """Mixed agent masks should not change a sample's result based on batch neighbors."""
+    torch.manual_seed(7)
+
+    batch_size = 2
+    num_agents = 3
+    seq_len = 4
+    state_dim = 5
+    action_dim = 4
+    embed_dim = 12
+
+    model = MultiAgentTransformer(
+        state_dim=state_dim,
+        action_dim=action_dim,
+        embed_dim=embed_dim,
+        num_layers=1,
+        num_heads=3,
+        hidden_dim=24,
+        max_seq_len=seq_len,
+        max_num_agents=num_agents,
+        discrete_actions=True,
+        dropout=0.0
+    )
+    model.eval()
+
+    states = torch.randn(batch_size, num_agents, seq_len, state_dim)
+    actions = torch.randint(0, action_dim, (batch_size, num_agents, seq_len))
+    agent_ids = torch.arange(num_agents).expand(batch_size, -1)
+    seq_lens = torch.full((batch_size, num_agents), seq_len, dtype=torch.long)
+    agent_mask = torch.tensor(
+        [
+            [True, True, False],
+            [True, False, False],
+        ]
+    )
+
+    with torch.no_grad():
+        batched_actions, batched_values, batched_hidden = model(
+            states,
+            agent_ids,
+            actions,
+            seq_lens,
+            agent_mask
+        )
+        single_actions, single_values, single_hidden = model(
+            states[:1],
+            agent_ids[:1],
+            actions[:1],
+            seq_lens[:1],
+            agent_mask[:1]
+        )
+
+    assert torch.allclose(batched_actions[:1], single_actions, atol=1e-5)
+    assert torch.allclose(batched_values[:1], single_values, atol=1e-5)
+    assert torch.allclose(batched_hidden[:1], single_hidden, atol=1e-5)
+
+
+def test_multi_agent_outputs_mask_padded_timesteps():
+    """Padded timesteps should be zeroed in model outputs."""
+    model = MultiAgentTransformer(
+        state_dim=3,
+        action_dim=2,
+        embed_dim=8,
+        num_layers=1,
+        num_heads=2,
+        hidden_dim=16,
+        max_seq_len=4,
+        max_num_agents=2,
+        discrete_actions=True,
+        dropout=0.0
+    )
+    states = torch.randn(1, 2, 4, 3)
+    actions = torch.randint(0, 2, (1, 2, 4))
+    agent_ids = torch.tensor([[0, 1]])
+    seq_lens = torch.tensor([[2, 4]])
+    agent_mask = torch.tensor([[True, False]])
+
+    action_preds, values, hidden_states = model(states, agent_ids, actions, seq_lens, agent_mask)
+
+    assert torch.equal(action_preds[0, 0, 2:], torch.zeros_like(action_preds[0, 0, 2:]))
+    assert torch.equal(values[0, 0, 2:], torch.zeros_like(values[0, 0, 2:]))
+    assert torch.equal(hidden_states[0, 0, 2:], torch.zeros_like(hidden_states[0, 0, 2:]))
+    assert torch.equal(action_preds[0, 1], torch.zeros_like(action_preds[0, 1]))

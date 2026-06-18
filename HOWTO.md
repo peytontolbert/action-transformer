@@ -71,7 +71,7 @@ def prepare_data(interaction_data):
 Train the model to directly imitate ChatGPT's actions:
 
 ```python
-from src.models.action_transformer import ActionTransformer
+from action_transformer.models.action_transformer import ActionTransformer
 
 # Create model for text embeddings
 model = ActionTransformer(
@@ -108,7 +108,7 @@ for batch in dataloader:
 Train multiple specialized agents that can interact:
 
 ```python
-from src.models.multi_agent import MultiAgentTransformer
+from action_transformer.models.multi_agent import MultiAgentTransformer
 
 # Create multi-agent model
 model = MultiAgentTransformer(

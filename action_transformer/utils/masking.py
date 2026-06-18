@@ -1,5 +1,6 @@
-import torch
 from typing import Optional, Tuple
+
+import torch
 
 def create_padding_mask(
     seq_lens: torch.Tensor,
@@ -9,10 +10,13 @@ def create_padding_mask(
     # Returns shape (batch_size, seq_len)
     return torch.arange(max_len, device=seq_lens.device)[None, :] < seq_lens[:, None]
 
-def create_causal_mask(seq_len: int) -> torch.Tensor:
+def create_causal_mask(
+    seq_len: int,
+    device: Optional[torch.device] = None
+) -> torch.Tensor:
     """Creates a causal mask for self-attention."""
     # Returns shape (seq_len, seq_len)
-    mask = torch.triu(torch.ones(seq_len, seq_len), diagonal=1).bool()
+    mask = torch.triu(torch.ones(seq_len, seq_len, device=device), diagonal=1).bool()
     return ~mask  # Invert to get the causal mask
 
 def combine_masks(padding_mask: torch.Tensor, causal_mask: torch.Tensor) -> torch.Tensor:
@@ -20,7 +24,9 @@ def combine_masks(padding_mask: torch.Tensor, causal_mask: torch.Tensor) -> torc
     # padding_mask: (batch_size, seq_len)
     # causal_mask: (seq_len, seq_len)
     # Returns: (batch_size, seq_len, seq_len)
-    return padding_mask.unsqueeze(-1) & causal_mask
+    causal_mask = causal_mask.to(device=padding_mask.device)
+    token_mask = padding_mask.unsqueeze(1) & padding_mask.unsqueeze(2)
+    return token_mask & causal_mask.unsqueeze(0)
 
 def get_sequence_lengths(
     sequences: torch.Tensor,
@@ -35,10 +41,9 @@ def get_sequence_lengths(
     Returns:
         Tensor of sequence lengths of shape (batch_size,)
     """
-    # Create mask where True indicates non-padding
+    # Create mask where True indicates non-padding.
     mask = sequences != padding_value
+    if mask.dim() > 2:
+        mask = mask.any(dim=tuple(range(2, mask.dim())))
     
-    # Sum over sequence length dimension and any additional dimensions
-    lengths = mask.sum(dim=tuple(range(1, mask.dim())))
-    
-    return lengths 
+    return mask.sum(dim=1)
