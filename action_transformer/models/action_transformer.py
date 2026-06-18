@@ -20,7 +20,8 @@ class ActionTransformer(nn.Module):
         hidden_dim: int,
         max_seq_len: int,
         discrete_actions: bool = True,
-        dropout: float = 0.1
+        dropout: float = 0.1,
+        return_dim: int = 1
     ):
         """
         Args:
@@ -33,6 +34,7 @@ class ActionTransformer(nn.Module):
             max_seq_len: Maximum sequence length
             discrete_actions: Whether actions are discrete
             dropout: Dropout probability
+            return_dim: Dimension of returns-to-go per timestep
         """
         super().__init__()
         
@@ -49,7 +51,8 @@ class ActionTransformer(nn.Module):
             action_dim=action_dim,
             embed_dim=embed_dim,
             max_seq_len=max_seq_len,
-            discrete_actions=discrete_actions
+            discrete_actions=discrete_actions,
+            return_dim=return_dim
         )
         self.state_embedding = self.embeddings.state_embedding
         self.action_embedding = self.embeddings.action_embedding
@@ -93,7 +96,9 @@ class ActionTransformer(nn.Module):
         self,
         states: torch.Tensor,
         actions: Optional[torch.Tensor] = None,
-        seq_lens: Optional[torch.Tensor] = None
+        seq_lens: Optional[torch.Tensor] = None,
+        returns_to_go: Optional[torch.Tensor] = None,
+        timesteps: Optional[torch.Tensor] = None
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Forward pass of the transformer.
@@ -102,6 +107,9 @@ class ActionTransformer(nn.Module):
             states: State tensor of shape (batch_size, seq_len, state_dim)
             actions: Optional action tensor
             seq_lens: Optional sequence lengths of shape (batch_size,)
+            returns_to_go: Optional returns-to-go of shape (batch_size, seq_len)
+                or (batch_size, seq_len, return_dim)
+            timesteps: Optional environment timestep indices of shape (batch_size, seq_len)
             
         Returns:
             action_preds: Predicted next actions (logits for discrete, mean/std for continuous)
@@ -121,7 +129,12 @@ class ActionTransformer(nn.Module):
         mask = mask.unsqueeze(1).expand(-1, self.num_heads, -1, -1)
         
         # Embed states and actions
-        hidden = self.embeddings(states, actions)
+        hidden = self.embeddings(
+            states,
+            actions,
+            returns_to_go=returns_to_go,
+            timesteps=timesteps
+        )
         
         # Apply transformer
         hidden = self.transformer(hidden, mask)
@@ -175,13 +188,17 @@ class ActionTransformer(nn.Module):
     def predict_action(
         self,
         states: torch.Tensor,
-        temperature: float = 1.0
+        temperature: float = 1.0,
+        returns_to_go: Optional[torch.Tensor] = None,
+        timesteps: Optional[torch.Tensor] = None
     ) -> torch.Tensor:
         """Predict next action for given states.
         
         Args:
             states: State tensor of shape (batch_size, seq_len, state_dim)
             temperature: Temperature for sampling discrete actions
+            returns_to_go: Optional returns-to-go conditioning tensor
+            timesteps: Optional environment timestep indices
             
         Returns:
             Predicted actions
@@ -189,7 +206,11 @@ class ActionTransformer(nn.Module):
         if temperature <= 0:
             raise ValueError("temperature must be positive")
 
-        action_preds, _ = self.forward(states)
+        action_preds, _ = self.forward(
+            states,
+            returns_to_go=returns_to_go,
+            timesteps=timesteps
+        )
         
         # Get predictions for last timestep
         action_preds = action_preds[:, -1]

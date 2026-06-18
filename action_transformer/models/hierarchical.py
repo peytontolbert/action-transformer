@@ -75,7 +75,8 @@ class HierarchicalTransformer(nn.Module):
         num_options: int,
         option_duration: int,
         discrete_actions: bool = True,
-        dropout: float = 0.1
+        dropout: float = 0.1,
+        return_dim: int = 1
     ):
         """
         Args:
@@ -90,6 +91,7 @@ class HierarchicalTransformer(nn.Module):
             option_duration: Duration of each option
             discrete_actions: Whether actions are discrete
             dropout: Dropout probability
+            return_dim: Dimension of returns-to-go per timestep
         """
         super().__init__()
         
@@ -107,7 +109,8 @@ class HierarchicalTransformer(nn.Module):
             action_dim=action_dim,
             embed_dim=embed_dim,
             max_seq_len=max_seq_len,
-            discrete_actions=discrete_actions
+            discrete_actions=discrete_actions,
+            return_dim=return_dim
         )
         
         # High-level policy (option selection)
@@ -163,7 +166,9 @@ class HierarchicalTransformer(nn.Module):
         states: torch.Tensor,
         actions: Optional[torch.Tensor] = None,
         options: Optional[torch.Tensor] = None,
-        seq_lens: Optional[torch.Tensor] = None
+        seq_lens: Optional[torch.Tensor] = None,
+        returns_to_go: Optional[torch.Tensor] = None,
+        timesteps: Optional[torch.Tensor] = None
     ) -> Dict[str, torch.Tensor]:
         """
         Args:
@@ -171,6 +176,9 @@ class HierarchicalTransformer(nn.Module):
             actions: Optional action tensor
             options: Optional current options of shape (batch_size,)
             seq_lens: Optional sequence lengths
+            returns_to_go: Optional returns-to-go of shape (batch_size, seq_len)
+                or (batch_size, seq_len, return_dim)
+            timesteps: Optional environment timestep indices of shape (batch_size, seq_len)
             
         Returns:
             Dictionary containing:
@@ -193,7 +201,12 @@ class HierarchicalTransformer(nn.Module):
         mask = mask.unsqueeze(1).expand(-1, self.num_heads, -1, -1)
         
         # Embed inputs
-        embeddings = self.embeddings(states, actions)
+        embeddings = self.embeddings(
+            states,
+            actions,
+            returns_to_go=returns_to_go,
+            timesteps=timesteps
+        )
         
         # High-level policy
         high_level_hidden = self.high_level_transformer(embeddings, mask)
@@ -283,7 +296,9 @@ class HierarchicalTransformer(nn.Module):
         self,
         states: torch.Tensor,
         options: Optional[torch.Tensor] = None,
-        temperature: float = 1.0
+        temperature: float = 1.0,
+        returns_to_go: Optional[torch.Tensor] = None,
+        timesteps: Optional[torch.Tensor] = None
     ) -> torch.Tensor:
         """Predict next action for given states.
         
@@ -291,6 +306,8 @@ class HierarchicalTransformer(nn.Module):
             states: State tensor of shape (batch_size, seq_len, state_dim)
             options: Optional current options of shape (batch_size,)
             temperature: Temperature for sampling discrete actions
+            returns_to_go: Optional returns-to-go conditioning tensor
+            timesteps: Optional environment timestep indices
             
         Returns:
             Predicted actions
@@ -298,7 +315,12 @@ class HierarchicalTransformer(nn.Module):
         if temperature <= 0:
             raise ValueError("temperature must be positive")
 
-        outputs = self.forward(states, options=options)
+        outputs = self.forward(
+            states,
+            options=options,
+            returns_to_go=returns_to_go,
+            timesteps=timesteps
+        )
         action_preds = outputs['action_preds']
         
         # Get predictions for last timestep

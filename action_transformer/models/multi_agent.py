@@ -43,7 +43,8 @@ class MultiAgentTransformer(nn.Module):
         max_seq_len: int,
         max_num_agents: int,
         discrete_actions: bool = True,
-        dropout: float = 0.1
+        dropout: float = 0.1,
+        return_dim: int = 1
     ):
         """
         Args:
@@ -57,6 +58,7 @@ class MultiAgentTransformer(nn.Module):
             max_num_agents: Maximum number of agents
             discrete_actions: Whether actions are discrete
             dropout: Dropout probability
+            return_dim: Dimension of returns-to-go per timestep
         """
         super().__init__()
         
@@ -73,7 +75,8 @@ class MultiAgentTransformer(nn.Module):
             action_dim=action_dim,
             embed_dim=embed_dim,
             max_seq_len=max_seq_len,
-            discrete_actions=discrete_actions
+            discrete_actions=discrete_actions,
+            return_dim=return_dim
         )
         self.state_embedding = self.embeddings.state_embedding
         self.action_embedding = self.embeddings.action_embedding
@@ -131,7 +134,9 @@ class MultiAgentTransformer(nn.Module):
         agent_ids: torch.Tensor,
         actions: Optional[torch.Tensor] = None,
         seq_lens: Optional[torch.Tensor] = None,
-        agent_mask: Optional[torch.Tensor] = None
+        agent_mask: Optional[torch.Tensor] = None,
+        returns_to_go: Optional[torch.Tensor] = None,
+        timesteps: Optional[torch.Tensor] = None
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Forward pass of multi-agent transformer.
@@ -142,6 +147,11 @@ class MultiAgentTransformer(nn.Module):
             actions: Optional action tensor
             seq_lens: Optional sequence lengths of shape (batch_size, num_agents)
             agent_mask: Optional mask of shape (batch_size, num_agents)
+            returns_to_go: Optional returns-to-go tensor of shape
+                (batch_size, seq_len), (batch_size, num_agents, seq_len), or
+                (batch_size, num_agents, seq_len, return_dim)
+            timesteps: Optional timestep indices of shape (batch_size, seq_len)
+                or (batch_size, num_agents, seq_len)
         """
         batch_size, num_agents, seq_len, _ = states.shape
         device = states.device
@@ -200,7 +210,45 @@ class MultiAgentTransformer(nn.Module):
         else:
             flat_actions = None
 
-        hidden = self.embeddings(flat_states, flat_actions)
+        flat_returns_to_go = None
+        if returns_to_go is not None:
+            returns_to_go = returns_to_go.to(device=device, dtype=states.dtype)
+            if returns_to_go.dim() == 2:
+                returns_to_go = returns_to_go.unsqueeze(1).expand(-1, num_agents, -1)
+            if returns_to_go.shape[:3] != (batch_size, num_agents, seq_len):
+                raise ValueError(
+                    "returns_to_go must match (batch_size, num_agents, seq_len) "
+                    "or broadcast from (batch_size, seq_len)"
+                )
+            if returns_to_go.dim() == 3:
+                flat_returns_to_go = returns_to_go.reshape(batch_size * num_agents, seq_len)
+            elif returns_to_go.dim() == 4:
+                flat_returns_to_go = returns_to_go.reshape(
+                    batch_size * num_agents,
+                    seq_len,
+                    returns_to_go.size(-1)
+                )
+            else:
+                raise ValueError("returns_to_go must be 2D, 3D, or 4D")
+
+        flat_timesteps = None
+        if timesteps is not None:
+            timesteps = timesteps.to(device=device, dtype=torch.long)
+            if timesteps.dim() == 2:
+                timesteps = timesteps.unsqueeze(1).expand(-1, num_agents, -1)
+            if timesteps.shape != (batch_size, num_agents, seq_len):
+                raise ValueError(
+                    "timesteps must match (batch_size, num_agents, seq_len) "
+                    "or broadcast from (batch_size, seq_len)"
+                )
+            flat_timesteps = timesteps.reshape(batch_size * num_agents, seq_len)
+
+        hidden = self.embeddings(
+            flat_states,
+            flat_actions,
+            returns_to_go=flat_returns_to_go,
+            timesteps=flat_timesteps
+        )
         hidden = hidden.view(batch_size, num_agents, seq_len, self.embed_dim)
             
         # Add agent embeddings

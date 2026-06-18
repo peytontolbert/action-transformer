@@ -37,15 +37,23 @@ The example demonstrates:
 - Model creation and configuration
 - Input preparation and shape handling
 - Forward pass with both transformer variants
+- Returns-to-go and explicit timestep conditioning
 - Variable number of agents and sequence lengths
 - Proper masking and attention mechanisms
+
+## Documentation
+
+- [Deriving ActionTransformer From a PyTorch Transformer](docs/action_transformer_derivation.md)
 
 ## Usage
 
 ### Single-Agent Transformer
 
 ```python
+import torch
+
 from action_transformer.models.action_transformer import ActionTransformer
+from action_transformer.utils import compute_returns_to_go
 
 # Create model for discrete actions
 model = ActionTransformer(
@@ -57,6 +65,20 @@ model = ActionTransformer(
     hidden_dim=256,      # Hidden dimension in feed-forward network
     max_seq_len=100,     # Maximum sequence length
     discrete_actions=True # Use discrete action space
+)
+
+# Optional Decision Transformer-style conditioning
+states = torch.randn(8, 20, 64)
+actions = torch.randint(0, 10, (8, 20))
+rewards = torch.randn(8, 20)
+returns_to_go = compute_returns_to_go(rewards)  # (batch_size, seq_len)
+timesteps = torch.arange(states.size(1)).expand(states.size(0), -1)
+
+action_preds, values = model(
+    states,
+    actions,
+    returns_to_go=returns_to_go,
+    timesteps=timesteps
 )
 
 # For continuous actions

@@ -298,3 +298,39 @@ def test_multi_agent_outputs_mask_padded_timesteps():
     assert torch.equal(values[0, 0, 2:], torch.zeros_like(values[0, 0, 2:]))
     assert torch.equal(hidden_states[0, 0, 2:], torch.zeros_like(hidden_states[0, 0, 2:]))
     assert torch.equal(action_preds[0, 1], torch.zeros_like(action_preds[0, 1]))
+
+
+def test_multi_agent_accepts_returns_to_go_and_shared_timesteps():
+    model = MultiAgentTransformer(
+        state_dim=4,
+        action_dim=3,
+        embed_dim=12,
+        num_layers=1,
+        num_heads=3,
+        hidden_dim=24,
+        max_seq_len=5,
+        max_num_agents=2,
+        discrete_actions=True,
+        dropout=0.0
+    )
+    states = torch.randn(2, 2, 5, 4)
+    actions = torch.randint(0, 3, (2, 2, 5))
+    agent_ids = torch.tensor([[0, 1], [0, 1]])
+    seq_lens = torch.full((2, 2), 5)
+    agent_mask = torch.ones(2, 2, dtype=torch.bool)
+    returns_to_go = torch.randn(2, 2, 5)
+    timesteps = torch.arange(5).expand(2, -1)
+
+    action_preds, values, hidden_states = model(
+        states,
+        agent_ids,
+        actions,
+        seq_lens,
+        agent_mask,
+        returns_to_go=returns_to_go,
+        timesteps=timesteps
+    )
+
+    assert action_preds.shape == (2, 2, 5, 3)
+    assert values.shape == (2, 2, 5)
+    assert hidden_states.shape == (2, 2, 5, 12)
