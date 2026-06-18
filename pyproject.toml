@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "action-transformer"
+version = "0.1.0"
+description = "A Transformer-based model for sequential decision-making in reinforcement learning"
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [
+    { name = "Action Transformer Contributors" }
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "torch>=2.0.0",
+    "numpy>=1.21.0",
+    "einops>=0.6.0",
+    "typing-extensions>=4.0.0",
+    "matplotlib>=3.5.0",
+    "seaborn>=0.11.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/peytontolbert/action-transformer"
+Repository = "https://github.com/peytontolbert/action-transformer"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "black>=24.0.0",
+    "isort>=5.0.0",
+    "ruff>=0.4.0",
+    "mypy>=1.0.0",
+]
+examples = [
+    "gymnasium>=0.29.0",
+    "pettingzoo>=1.22.0",
+    "stable-baselines3>=2.0.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["action_transformer*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

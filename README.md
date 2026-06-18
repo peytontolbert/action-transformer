@@ -16,7 +16,13 @@ A PyTorch implementation of a Transformer-based model for sequential decision-ma
 ## Installation
 
 ```bash
-pip install -r requirements.txt
+pip install -e .
+```
+
+For development and tests:
+
+```bash
+pip install -e ".[dev]"
 ```
 
 ## Quick Start
@@ -39,7 +45,7 @@ The example demonstrates:
 ### Single-Agent Transformer
 
 ```python
-from src.models.action_transformer import ActionTransformer
+from action_transformer.models.action_transformer import ActionTransformer
 
 # Create model for discrete actions
 model = ActionTransformer(
@@ -69,7 +75,7 @@ continuous_model = ActionTransformer(
 ### Multi-Agent Transformer
 
 ```python
-from src.models.multi_agent import MultiAgentTransformer
+from action_transformer.models.multi_agent import MultiAgentTransformer
 
 # Create model for multi-agent scenario
 model = MultiAgentTransformer(

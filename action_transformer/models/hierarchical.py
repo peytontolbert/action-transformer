@@ -156,7 +156,7 @@ class HierarchicalTransformer(nn.Module):
         self.value_head = nn.Linear(embed_dim, 1)
         
         # Loss functions
-        self.action_loss_fn = ActionPredictionLoss()
+        self.action_loss_fn = ActionPredictionLoss(discrete_actions)
         
     def forward(
         self,
@@ -183,12 +183,14 @@ class HierarchicalTransformer(nn.Module):
         device = states.device
         
         # Create attention masks
-        mask = create_causal_mask(seq_len)  # (seq_len, seq_len)
+        causal_mask = create_causal_mask(seq_len, device=device)  # (seq_len, seq_len)
         if seq_lens is not None:
+            seq_lens = seq_lens.to(device=device)
             padding_mask = create_padding_mask(seq_lens, seq_len)  # (batch_size, seq_len)
-            mask = combine_masks(padding_mask, mask)  # (batch_size, seq_len, seq_len)
-            # Add head dimension and expand
-            mask = mask.unsqueeze(1).expand(-1, self.num_heads, -1, -1)
+            mask = combine_masks(padding_mask, causal_mask)  # (batch_size, seq_len, seq_len)
+        else:
+            mask = causal_mask.unsqueeze(0).expand(batch_size, -1, -1)
+        mask = mask.unsqueeze(1).expand(-1, self.num_heads, -1, -1)
         
         # Embed inputs
         embeddings = self.embeddings(states, actions)
@@ -255,8 +257,20 @@ class HierarchicalTransformer(nn.Module):
             
         # Termination loss
         if target_terminations is not None:
-            losses['termination_loss'] = nn.BCELoss()(
-                pred_dict['termination_probs'], target_terminations.float())
+            termination_loss = nn.functional.binary_cross_entropy(
+                pred_dict['termination_probs'],
+                target_terminations.float(),
+                reduction='none'
+            )
+            if mask is not None:
+                valid = mask.bool()
+                if valid.any():
+                    termination_loss = termination_loss[valid].mean()
+                else:
+                    termination_loss = pred_dict['termination_probs'].sum() * 0.0
+            else:
+                termination_loss = termination_loss.mean()
+            losses['termination_loss'] = termination_loss
             
         # Value loss
         if target_values is not None:
@@ -281,6 +295,9 @@ class HierarchicalTransformer(nn.Module):
         Returns:
             Predicted actions
         """
+        if temperature <= 0:
+            raise ValueError("temperature must be positive")
+
         outputs = self.forward(states, options=options)
         action_preds = outputs['action_preds']
         
@@ -293,8 +310,6 @@ class HierarchicalTransformer(nn.Module):
             action_probs = torch.softmax(logits, dim=-1)
             actions = torch.multinomial(action_probs, num_samples=1).squeeze(-1)
         else:
-            # For continuous actions, split into mean and log_std and return mean
-            action_mean, action_log_std = torch.chunk(action_preds, 2, dim=-1)
-            actions = action_mean
+            actions = action_preds
             
         return actions 
